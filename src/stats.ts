@@ -10,6 +10,9 @@ export interface LifeRecord {
   survivalSeconds: number;
   finalLength: number;
   deathCause: DeathCause;
+  minCorridorDeg: number;
+  encirclementEvents: number;
+  tickIntervalActualMs: number;
 }
 
 /**
@@ -41,7 +44,8 @@ export function inferDeathCause(
   return 'unknown';
 }
 
-const CSV_HEADER = 'life_index,survival_seconds,final_length,death_cause\n';
+const CSV_HEADER =
+  'life_index,survival_seconds,final_length,death_cause,min_corridor_deg,encirclement_events,tick_interval_actual_ms\n';
 
 export function ensureCsv(csvPath: string): void {
   const abs = path.resolve(csvPath);
@@ -52,7 +56,9 @@ export function ensureCsv(csvPath: string): void {
 
 export function appendCsvRow(csvPath: string, r: LifeRecord): void {
   const abs = path.resolve(csvPath);
-  const line = `${r.lifeIndex},${r.survivalSeconds.toFixed(2)},${r.finalLength},${r.deathCause}\n`;
+  const line =
+    `${r.lifeIndex},${r.survivalSeconds.toFixed(2)},${r.finalLength},${r.deathCause},` +
+    `${r.minCorridorDeg.toFixed(1)},${r.encirclementEvents},${r.tickIntervalActualMs.toFixed(1)}\n`;
   fs.appendFileSync(abs, line);
 }
 

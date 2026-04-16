@@ -3,12 +3,21 @@ import type { EnemySnake, GameState, MapBoundary, PlayerSnake } from './state.js
 
 export type DecisionReason = 'avoid' | 'avoid-edge' | 'food' | 'idle-sweep';
 
+export type EncirclementState = 'safe' | 'cautious' | 'encircled';
+
+export interface Encirclement {
+  state: EncirclementState;
+  corridorDeg: number;
+  corridorCenterAngle: number;
+}
+
 export interface Decision {
   targetAngle: number;
   reason: DecisionReason;
   threats: number;
   foodScore: number;
   distToEdge: number;
+  encirclement: Encirclement;
 }
 
 interface BlockedBand {
@@ -68,27 +77,35 @@ function computeThreats(
   enemies: EnemySnake[],
   avoidanceWorldRadius: number,
   playerSegRadius: number,
-  lookaheadTicks: number,
-  tickIntervalMs: number,
+  lookaheadSeconds: number,
+  interTickSeconds: number,
 ): BlockedBand[] {
   const bands: BlockedBand[] = [];
-  // Approximate tick length in seconds for velocity projection.
-  const dt = (tickIntervalMs / 1000) * lookaheadTicks;
 
   for (const e of enemies) {
-    const enemySegWorldRadius = 29 * (e.scale ?? 1); // slither segment ≈29 world units at scale 1
+    const enemySegWorldRadius = 29 * (e.scale ?? 1);
     const safetyBuffer = enemySegWorldRadius + playerSegRadius + 60;
 
     const points: Array<{ x: number; y: number; weight: number }> = [];
 
-    // Current head — heaviest weight, it's the only part that actively chases.
+    // Current head.
     points.push({ x: e.x, y: e.y, weight: 1.8 });
 
-    // Projected future head position (lead-target). Helps us dodge snakes
-    // heading straight at us before their current position enters our band.
-    const vx = Math.cos(e.angle) * e.speed;
-    const vy = Math.sin(e.angle) * e.speed;
-    points.push({ x: e.x + vx * dt, y: e.y + vy * dt, weight: 1.5 });
+    // Long-horizon ghost using measured velocity × configured lookahead.
+    points.push({
+      x: e.x + e.vx * lookaheadSeconds,
+      y: e.y + e.vy * lookaheadSeconds,
+      weight: 1.5,
+    });
+
+    // Interpolation guard: if the head's position one tick from now lands
+    // inside the avoidance radius, we can't wait — treat it as present now.
+    const nx = e.x + e.vx * interTickSeconds;
+    const ny = e.y + e.vy * interTickSeconds;
+    const nextDist = Math.hypot(nx - player.x, ny - player.y);
+    if (nextDist < avoidanceWorldRadius) {
+      points.push({ x: nx, y: ny, weight: 2.0 });
+    }
 
     for (const s of e.segments) {
       points.push({ x: s.x, y: s.y, weight: 1.0 });
@@ -154,6 +171,84 @@ function bestFoodAngle(
 }
 
 /**
+ * Scan threats (all enemy segments + map-edge when close) within
+ * encirclementWorldRadius. Compute angular coverage in N equal-size
+ * buckets, find the longest contiguous unblocked run (wrapping), and
+ * classify into safe / cautious / encircled.
+ */
+export function computeEncirclement(
+  player: PlayerSnake,
+  enemies: EnemySnake[],
+  encirclementWorldRadius: number,
+  numBuckets: number,
+  edgeBand: BlockedBand | null,
+): Encirclement {
+  const blockedBuckets = new Array<boolean>(numBuckets).fill(false);
+  const bucketSize = TWO_PI / numBuckets;
+  const angleToBucket = (a: number): number => {
+    const n = ((a + Math.PI) / TWO_PI) * numBuckets;
+    return ((Math.floor(n) % numBuckets) + numBuckets) % numBuckets;
+  };
+
+  const markPoint = (px: number, py: number): void => {
+    const dx = px - player.x;
+    const dy = py - player.y;
+    const d = Math.hypot(dx, dy);
+    if (d > encirclementWorldRadius || d < 1) return;
+    blockedBuckets[angleToBucket(Math.atan2(dy, dx))] = true;
+  };
+
+  for (const e of enemies) {
+    markPoint(e.x, e.y);
+    for (const s of e.segments) markPoint(s.x, s.y);
+  }
+
+  if (edgeBand) {
+    // The edge band blocks a contiguous arc centered on `edgeBand.center`.
+    for (let i = 0; i < numBuckets; i++) {
+      const a = ((i + 0.5) / numBuckets) * TWO_PI - Math.PI;
+      if (angularDist(a, edgeBand.center) <= edgeBand.halfWidth) {
+        blockedBuckets[i] = true;
+      }
+    }
+  }
+
+  // Longest contiguous unblocked run, wrap-aware: scan 2N slots.
+  let bestLen = 0;
+  let bestStart = 0;
+  let curLen = 0;
+  let curStart = 0;
+  const totalSpan = 2 * numBuckets;
+  for (let i = 0; i < totalSpan; i++) {
+    const idx = i % numBuckets;
+    if (!blockedBuckets[idx]) {
+      if (curLen === 0) curStart = idx;
+      curLen++;
+      if (curLen > bestLen) {
+        bestLen = curLen;
+        bestStart = curStart;
+      }
+    } else {
+      curLen = 0;
+    }
+    if (bestLen >= numBuckets) break;
+  }
+  // Clamp: a single full wrap means "totally clear".
+  if (bestLen > numBuckets) bestLen = numBuckets;
+
+  const corridorDeg = (bestLen / numBuckets) * 360;
+  const centerIdx = bestStart + bestLen / 2;
+  const corridorCenterAngle = normalize(centerIdx * bucketSize - Math.PI);
+
+  let stateBand: EncirclementState;
+  if (corridorDeg > 120) stateBand = 'safe';
+  else if (corridorDeg > 60) stateBand = 'cautious';
+  else stateBand = 'encircled';
+
+  return { state: stateBand, corridorDeg, corridorCenterAngle };
+}
+
+/**
  * Distance from the player to the nearest map-edge point.
  * Returns positive when inside the disk, 0 when on the edge, negative outside.
  */
@@ -192,9 +287,21 @@ function computeEdgeBand(
  * Pure decision function. Takes a game-state snapshot and returns the
  * target heading angle plus the reason for the decision.
  */
-export function decide(state: GameState, config: BotConfig, idlePhase: number): Decision {
+export function decide(
+  state: GameState,
+  config: BotConfig,
+  idlePhase: number,
+  measuredTickMs?: number,
+): Decision {
   if (!state.player) {
-    return { targetAngle: 0, reason: 'idle-sweep', threats: 0, foodScore: 0, distToEdge: Infinity };
+    return {
+      targetAngle: 0,
+      reason: 'idle-sweep',
+      threats: 0,
+      foodScore: 0,
+      distToEdge: Infinity,
+      encirclement: { state: 'safe', corridorDeg: 360, corridorCenterAngle: 0 },
+    };
   }
   const player = state.player;
 
@@ -206,13 +313,17 @@ export function decide(state: GameState, config: BotConfig, idlePhase: number): 
   // Approximate player segment radius (pixels scaled into world).
   const playerSegRadius = 29 * (player.scale ?? 1);
 
+  // Use the measured tick interval if supplied; otherwise fall back to config.
+  const interTickSec = (measuredTickMs ?? config.tickIntervalMs) / 1000;
+  const lookaheadSec = interTickSec * config.collisionLookaheadTicks;
+
   const enemyBands = computeThreats(
     player,
     state.enemies,
     avoidanceWorldR,
     playerSegRadius,
-    config.collisionLookaheadTicks,
-    config.tickIntervalMs,
+    lookaheadSec,
+    interTickSec,
   );
 
   // Map-edge avoidance treated as another blocked band. Allow config override.
@@ -228,7 +339,19 @@ export function decide(state: GameState, config: BotConfig, idlePhase: number): 
 
   const allBands = edgeBand ? [...enemyBands, edgeBand] : enemyBands;
 
-  // Start with current heading.
+  // Encirclement detector runs for observability only — the override
+  // version saturated instantly and its chosen angle was always
+  // overwritten by nearestClear, so the computed corridorDeg is reported
+  // but NOT used for steering. See obsidian/iteration-log.md.
+  const encirclementWorldR = config.encirclementRadiusPx / scale;
+  const encirclement = computeEncirclement(
+    player,
+    state.enemies,
+    encirclementWorldR,
+    config.encirclementBuckets,
+    edgeBand,
+  );
+
   const idle = normalize(player.angle + idlePhase);
   let desired = idle;
   let reason: DecisionReason = 'idle-sweep';
@@ -243,8 +366,6 @@ export function decide(state: GameState, config: BotConfig, idlePhase: number): 
 
   const finalAngle = nearestClear(desired, allBands);
   if (finalAngle !== desired) {
-    // Distinguish edge-only deflection from enemy deflection, so logs
-    // and stats can tell the two apart.
     const enemyClear = !blocked(desired, enemyBands);
     reason = enemyClear && edgeBand ? 'avoid-edge' : 'avoid';
   }
@@ -255,5 +376,6 @@ export function decide(state: GameState, config: BotConfig, idlePhase: number): 
     threats: enemyBands.length + (edgeBand ? 1 : 0),
     foodScore,
     distToEdge,
+    encirclement,
   };
 }

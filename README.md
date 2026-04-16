@@ -79,6 +79,24 @@ src/
 
 ## Known fragilities
 
+### Velocity units — `slither.sp` is units/tick, not units/second
+
+**This bug silently crippled collision lookahead in v1.** The v1 projection did
+`vx = cos(e.angle) * e.speed` and used it with `dt = (tickIntervalMs / 1000) * lookahead`.
+That treats `e.speed` as units-per-second, but `sp` is actually units-per-tick at the game's
+~30 fps, so the projection was roughly **60× under-weighted** (`1 tick ≈ 1/30 s` not `1 s`)
+and the ghost-band for head lead-targeting sat ~2 world units ahead of the current position —
+barely moved at all. Enemy heads could close on us inside the blind window without any band
+widening.
+
+**Fix in v2 (`src/state.ts` — `StateTracker.read`):** we now measure `vx/vy` from actual
+world-position deltas across real tick intervals (`dt = (now - prev.t) / 1000`), so the units
+are correct by construction (world-units per second). `decide()` uses this measured velocity
+with the measured `dt`. Don't reintroduce `cos(angle) * sp` as a seconds-based velocity —
+it's only meaningful as units/tick for the current frame.
+
+### Other fragilities
+
 - **Minified variable names.** The bot reads `window.slither`, `window.slithers`,
   `window.foods`, `window.view_xx`, `window.view_yy`, `window.gsc`, and the
   per-snake fields `xx`, `yy`, `ang`, `wang`, `sp`, `sc`, `pts`, `id`, `nk`.
@@ -98,6 +116,16 @@ src/
   purely by eating.
 - **Single-server assumption.** No server selection — uses whatever slither.io
   assigns on load.
+- **33 ms tick floor.** `page.evaluate` round-trip through Playwright is
+  ~30 ms per call; with steering + decision overhead, the achievable
+  tick interval floors around 33 ms (matches slither.io's ~30 fps).
+  Getting below that would need Chrome DevTools Protocol streaming
+  instead of per-tick `evaluate`. See `obsidian/future-work.md`.
+- **Encirclement detector saturates.** The angular-bucket corridor metric
+  hits 0° on every life — once enemies are near, every 15° bucket has
+  at least one segment in it. The metric is still emitted to CSV for
+  observability but is NOT used for steering (the override/cautious
+  variant was tried in v2 and removed — see `obsidian/iteration-log.md`).
 
 ## Disclaimer
 

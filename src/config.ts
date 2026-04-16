@@ -9,6 +9,11 @@ export interface BotConfig {
   avoidanceRadiusPx: number;
   foodRadiusPx: number;
 
+  /** Wider sphere used for encirclement detection (2× avoidance). */
+  encirclementRadiusPx: number;
+  /** Number of angular buckets for encirclement scan. */
+  encirclementBuckets: number;
+
   collisionLookaheadTicks: number;
 
   idleSweepRadians: number;
@@ -33,10 +38,12 @@ export const config: BotConfig = {
   url: 'https://slither.io',
 
   maxRestarts: 5,
-  tickIntervalMs: 50,
+  tickIntervalMs: 5,
 
   avoidanceRadiusPx: 300,
   foodRadiusPx: 500,
+  encirclementRadiusPx: 600,
+  encirclementBuckets: 24,
 
   collisionLookaheadTicks: 14,
   idleSweepRadians: 0.03,
@@ -49,5 +56,5 @@ export const config: BotConfig = {
 
   headless: false,
   slowMoMs: 0,
-  logLevel: 'debug',
+  logLevel: 'info',
 };
