@@ -1,13 +1,7 @@
 import type { BotConfig } from './config.js';
 import type { EnemySnake, GameState, MapBoundary, PlayerSnake } from './state.js';
 
-export type DecisionReason =
-  | 'avoid'
-  | 'avoid-edge'
-  | 'food'
-  | 'idle-sweep'
-  | 'encirclement-override'
-  | 'cautious';
+export type DecisionReason = 'avoid' | 'avoid-edge' | 'food' | 'idle-sweep';
 
 export type EncirclementState = 'safe' | 'cautious' | 'encircled';
 
@@ -345,8 +339,10 @@ export function decide(
 
   const allBands = edgeBand ? [...enemyBands, edgeBand] : enemyBands;
 
-  // Encirclement scan over the wider radius. Runs regardless; only steers
-  // when state is cautious or encircled.
+  // Encirclement detector runs for observability only — the override
+  // version saturated instantly and its chosen angle was always
+  // overwritten by nearestClear, so the computed corridorDeg is reported
+  // but NOT used for steering. See obsidian/iteration-log.md.
   const encirclementWorldR = config.encirclementRadiusPx / scale;
   const encirclement = computeEncirclement(
     player,
@@ -361,36 +357,15 @@ export function decide(
   let reason: DecisionReason = 'idle-sweep';
   let foodScore = 0;
 
-  if (encirclement.state === 'encircled') {
-    // Full-commit toward corridor center. The existing nearestClear still
-    // vetoes if a close enemy head sits exactly on that angle.
-    desired = encirclement.corridorCenterAngle;
-    reason = 'encirclement-override';
-  } else {
-    const food = bestFoodAngle(player, state.foods, foodWorldR, allBands);
-    if (food) {
-      if (encirclement.state === 'cautious') {
-        // Blend corridor center with best food direction; corridor wins.
-        const blended = normalize(
-          encirclement.corridorCenterAngle +
-            0.3 * normalize(food.angle - encirclement.corridorCenterAngle),
-        );
-        desired = blended;
-        reason = 'cautious';
-        foodScore = food.score * 0.5;
-      } else {
-        desired = food.angle;
-        reason = 'food';
-        foodScore = food.score;
-      }
-    } else if (encirclement.state === 'cautious') {
-      desired = encirclement.corridorCenterAngle;
-      reason = 'cautious';
-    }
+  const food = bestFoodAngle(player, state.foods, foodWorldR, allBands);
+  if (food) {
+    desired = food.angle;
+    reason = 'food';
+    foodScore = food.score;
   }
 
   const finalAngle = nearestClear(desired, allBands);
-  if (finalAngle !== desired && reason !== 'encirclement-override') {
+  if (finalAngle !== desired) {
     const enemyClear = !blocked(desired, enemyBands);
     reason = enemyClear && edgeBand ? 'avoid-edge' : 'avoid';
   }
