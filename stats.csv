@@ -1,6 +1,6 @@
-life_index,survival_seconds,final_length,death_cause
-1,82.60,48,enemy_collision
-2,114.95,116,enemy_collision
-3,64.85,65,enemy_collision
-4,109.15,86,enemy_collision
-5,107.40,88,unknown
+life_index,survival_seconds,final_length,death_cause,min_corridor_deg,encirclement_events,tick_interval_actual_ms
+1,133.98,57,enemy_collision,0.0,4,33.4
+2,83.77,45,enemy_collision,0.0,2,33.3
+3,149.40,68,unknown,0.0,6,33.3
+4,87.46,81,enemy_collision,0.0,6,33.4
+5,285.83,117,enemy_collision,0.0,22,33.3

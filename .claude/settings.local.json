@@ -14,7 +14,8 @@
       "Bash(git init *)",
       "Bash(git add *)",
       "Bash(git -c user.name=bot -c user.email=bot@local commit -m \"perception-v1 baseline \\(5-life mean 95.79s\\)\")",
-      "Bash(git checkout *)"
+      "Bash(git checkout *)",
+      "Bash(git commit *)"
     ]
   }
 }

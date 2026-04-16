@@ -14,6 +14,12 @@ export interface EnemySnake {
   speed: number;
   scale: number;
   segments: Segment[];
+  /** Measured world-units/sec velocity from position delta across ticks.
+   *  Falls back to angle*speed on first observation of this enemy. */
+  vx: number;
+  vy: number;
+  /** True when vx/vy came from a real position delta (not the fallback). */
+  velocityMeasured: boolean;
 }
 
 export interface PlayerSnake {
@@ -119,6 +125,10 @@ export async function readGameState(page: Page): Promise<GameState> {
               .filter((p: any) => p && typeof p.xx === 'number' && !p.dying)
               .map((p: any) => ({ x: p.xx, y: p.yy }))
           : [],
+        // Velocity is filled in by StateTracker after the evaluate returns.
+        vx: 0,
+        vy: 0,
+        velocityMeasured: false,
       }));
 
     const rawFoods: any[] = Array.isArray(w.foods) ? w.foods : [];
@@ -144,6 +154,69 @@ export async function readGameState(page: Page): Promise<GameState> {
       map,
     };
   });
+}
+
+/**
+ * Stateful wrapper around readGameState: tracks per-enemy positions
+ * across ticks so we can report measured velocity and records tick
+ * durations for observability.
+ */
+export class StateTracker {
+  private lastEnemyPositions = new Map<number, { x: number; y: number; t: number }>();
+  private lastTickT = 0;
+  private tickDurationsMs: number[] = [];
+
+  async read(page: Page): Promise<GameState> {
+    const state = await readGameState(page);
+    const now = performance.now();
+
+    if (this.lastTickT > 0) {
+      this.tickDurationsMs.push(now - this.lastTickT);
+    }
+    this.lastTickT = now;
+
+    for (const e of state.enemies) {
+      const prev = this.lastEnemyPositions.get(e.id);
+      if (prev) {
+        const dt = (now - prev.t) / 1000;
+        if (dt > 0 && dt < 0.5) {
+          e.vx = (e.x - prev.x) / dt;
+          e.vy = (e.y - prev.y) / dt;
+          e.velocityMeasured = true;
+        } else {
+          e.vx = Math.cos(e.angle) * e.speed;
+          e.vy = Math.sin(e.angle) * e.speed;
+        }
+      } else {
+        e.vx = Math.cos(e.angle) * e.speed;
+        e.vy = Math.sin(e.angle) * e.speed;
+      }
+      this.lastEnemyPositions.set(e.id, { x: e.x, y: e.y, t: now });
+    }
+
+    // Drop entries for enemies no longer visible (out of view / despawned).
+    const alive = new Set(state.enemies.map((e) => e.id));
+    for (const id of this.lastEnemyPositions.keys()) {
+      if (!alive.has(id)) this.lastEnemyPositions.delete(id);
+    }
+
+    return state;
+  }
+
+  /** Mean measured wall-clock tick interval in ms. Starts empty. */
+  meanTickMs(): number {
+    if (this.tickDurationsMs.length === 0) return 0;
+    const sum = this.tickDurationsMs.reduce((s, x) => s + x, 0);
+    return sum / this.tickDurationsMs.length;
+  }
+
+  /** Call at life boundary so the next life's tick stats don't include the
+   *  big gap during respawn. Keeps lifetime-history off. */
+  resetForNewLife(): void {
+    this.lastEnemyPositions.clear();
+    this.lastTickT = 0;
+    this.tickDurationsMs = [];
+  }
 }
 
 /**
